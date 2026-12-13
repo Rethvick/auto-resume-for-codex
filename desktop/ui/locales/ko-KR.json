@@ -42,6 +42,7 @@
   "action.confirm_delete": "삭제할까요?",
   "action.new": "+ 새로 만들기",
   "action.new_title": "이 채팅에 프롬프트 하나 더 예약",
+  "action.revert_title": "저장된 내용으로 되돌리기",
   "status.scheduled": "예약됨 ✓",
   "status.updated": "업데이트됨 ✓",
   "status.deleted": "삭제됨",

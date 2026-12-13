@@ -42,6 +42,7 @@
   "action.confirm_delete": "Confirmar?",
   "action.new": "+ Novo",
   "action.new_title": "Agendar outro prompt para este chat",
+  "action.revert_title": "Voltar ao que foi salvo",
   "status.scheduled": "Agendado ✓",
   "status.updated": "Atualizado ✓",
   "status.deleted": "Excluído",

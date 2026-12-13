@@ -636,7 +636,10 @@ textarea::selection { background: color-mix(in srgb, var(--accent) 28%, transpar
   z-index: 0;
   overflow: hidden;
   pointer-events: none;
-  padding: 9px 26px 9px 10px; /* = the textarea's */
+  /* = the textarea's; app.js adds the width of the textarea's scrollbar while it has one
+     (the layer can't scroll, so it has no scrollbar of its own) */
+  padding: 9px 26px 9px 10px;
+  scrollbar-gutter: auto;
   border: 1px solid transparent;
   border-bottom-width: var(--bar);
   border-radius: 9px;
@@ -677,6 +680,20 @@ textarea {
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
 }
+/* No pills (app.js): the textarea shows its own text and the layer stays out of sight.
+   The fill colour goes back to its default rather than a colour: one set here would also
+   paint macOS's inline predictions, which are otherwise drawn in gray. */
+.prompt.plain textarea { color: var(--text); -webkit-text-fill-color: initial; }
+.prompt.plain .prompt-layer { visibility: hidden; }
+/* The scrollbar runs below the "i" in the top-right corner, not over it. */
+textarea::-webkit-scrollbar { width: 10px; }
+textarea::-webkit-scrollbar-track { margin-top: 28px; }
+textarea::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted) 45%, transparent) padding-box;
+  border: 2px solid transparent;
+  border-radius: 5px;
+}
+textarea::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--muted) 70%, transparent); }
 .prompt-layer mark {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
@@ -1047,6 +1064,7 @@ svg.cube { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-w
 .del { min-width: 74px; text-align: left; color: var(--err); opacity: 0.85; }
 .del:hover { opacity: 1; }
 .link { color: var(--muted); }
+.revert { flex: none; font-size: 16px; line-height: 1; padding: 4px 6px; }
 .link:hover { color: var(--text); }
 
 /* other schedules: collapsed by default, expands smoothly */

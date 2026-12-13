@@ -21,7 +21,7 @@ const el = {
   menu: $("when-menu"), menuReset: $("menu-reset"), menuAt: $("menu-at"),
   queue: $("queue"), queueLabel: $("queue-label"), dirty: $("dirty"), kbd: $("kbd"),
   picker: $("picker"), day: $("day"), hh: $("hh"), mm: $("mm"),
-  wake: $("wake"), del: $("delete"), newBtn: $("new"), listToggle: $("list-toggle"),
+  wake: $("wake"), del: $("delete"), newBtn: $("new"), revert: $("revert"), listToggle: $("list-toggle"),
   listWrap: $("list-wrap"), list: $("list"), toast: $("toast"),
   attAdd: $("att-add"), attRow: $("att-row"), attMore: $("att-more"),
   preview: $("preview"), pvImg: $("pv-img"), pvCap: $("pv-cap"), pvClose: $("pv-close"),
@@ -241,17 +241,31 @@ new ResizeObserver(fit).observe(el.panelStack);
 // WebKit (the macOS app) doesn't always wrap a textarea's lines again after an edit: delete
 // the end of a word that had moved to the next line and it stays there, though it fits on the
 // line above. The layer behind, drawn afresh, puts it back up, so the text and the caret part.
-// Nudging the padding for one layout makes WebKit wrap the whole text again; the caret and the
-// scroll position stay. Not while an IME composes (the textarea is left alone then).
+// Nudging the padding for one layout makes WebKit wrap the whole text again; the scroll
+// position stays. The nudge is WebKit's smallest step (1/64 px): during it, a word ending
+// that close to the edge goes to the next line, and the caret can stay drawn there. So it
+// runs only when the text got shorter, where the bug is, and not while an IME composes (the
+// textarea is left alone then).
 function rewrap() {
   const m = el.message;
-  m.style.paddingRight = "26.5px";
+  m.style.paddingRight = "26.015625px";
   void m.offsetHeight;
   m.style.paddingRight = "";
 }
 
+// While text is being composed (an IME, or macOS's inline prediction, shown in gray) the box
+// isn't resized: WebKit can commit the composed text then, e.g. a prediction as the line
+// wraps; compositionend sizes it. And when the text only grew past the box, it just grows,
+// without first dropping back to 4 rows to measure.
 function autoGrow() {
   const m = el.message;
+  if (composing) return;
+  if (m.offsetParent && m.scrollHeight > m.clientHeight) {
+    const border = m.offsetHeight - m.clientHeight;
+    const h = Math.min(m.scrollHeight + border, 320) + "px";
+    if (m.style.height !== h) m.style.height = h;
+    return;
+  }
   m.style.height = "";
   if (!m.offsetParent || m.scrollHeight <= m.clientHeight) return;
   const border = m.offsetHeight - m.clientHeight;
@@ -549,6 +563,10 @@ function renderPromptLayer() {
     last = tk.end;
   }
   el.promptLayer.innerHTML = html + plain(last, text.length) + "\n";
+  // Without pills the textarea draws its own text, so the caret always matches it: in WebKit
+  // the textarea can break a line a little before the layer does, and the caret then sits
+  // away from the text. Not switched while an IME composes (the textarea is left alone).
+  if (!composing) el.prompt.classList.toggle("plain", !html);
   el.promptLayer.scrollTop = el.message.scrollTop;
   updatePromptFade();
   renderSkillHint();
@@ -608,7 +626,7 @@ function onPromptInput(e) {
   prevText = now;
   renderPromptLayer(); // safe while an IME composes: only the textarea must be left alone
   if (composing) return;
-  rewrap();
+  if (now.length < before.length) rewrap();
   const m = el.message;
   if (history && m.selectionStart !== m.selectionEnd) {
     // The browser selects what it believes an undo put back; next to a pill's no-break
@@ -1165,6 +1183,9 @@ el.message.addEventListener("scroll", () => { el.promptLayer.scrollTop = el.mess
 // Fade the prompt's text at an edge only when more text is scrolled out past it.
 function updatePromptFade() {
   const m = el.message;
+  // The layer's lines are as wide as the textarea's: room for its scrollbar, if it has one.
+  const bar = m.offsetWidth - m.clientWidth - 2; // less the 1px borders
+  if (m.offsetWidth) el.promptLayer.style.paddingRight = `${26 + Math.max(0, bar)}px`;
   el.prompt.classList.toggle("fade-top", m.scrollTop > 0.5);
   el.prompt.classList.toggle("fade-bottom", m.scrollTop + m.clientHeight < m.scrollHeight - 0.5);
 }
@@ -1851,6 +1872,7 @@ function renderDirty() {
   const hasTarget = newSession ? noProject() || (Boolean(nsCwd.trim()) && (!projectsLoaded || Boolean(projectFor(nsCwd))))
     : Boolean(threadId) && !needsConfirm;
   el.dirty.hidden = !(editing && changed);
+  el.revert.hidden = !(editing && changed);
   el.queue.disabled = !hasTarget || !hasPrompt || (editing && !changed);
 }
 
@@ -2845,6 +2867,36 @@ el.newBtn.addEventListener("click", () => {
   renderDirty();
   focusPrompt();
   fit();
+});
+
+// Back to the queued schedule as saved: its unsent edits (and their draft) are dropped.
+// ⌘Z (Ctrl+Z) right after brings them back, as long as the form wasn't touched since.
+let reverted = null; // { key, draft, id, form }: what ↺ dropped
+el.revert.addEventListener("click", () => {
+  if (!editing) return;
+  const key = draftKey();
+  saveDraft(); // the edits as a draft, for ⌘Z
+  const draft = key ? drafts.get(key) : null;
+  if (key && draft?.editingId === editing.id) drafts.delete(key);
+  const id = editing.id;
+  loadForm(schedules.find((s) => s.id === id) || editing);
+  reverted = draft && draft.editingId === id ? { key, draft, id, form: snapshot() } : null;
+  focusPrompt();
+});
+function undoRevert() {
+  const r = reverted;
+  reverted = null;
+  if (!r || !editing || editing.id !== r.id || snapshot() !== r.form || draftKey() !== r.key) return false;
+  drafts.set(r.key, r.draft);
+  restoreDraft(r.key);
+  const m = el.message;
+  m.focus();
+  m.setSelectionRange(m.value.length, m.value.length);
+  return true;
+}
+el.message.addEventListener("keydown", (e) => {
+  if (!reverted || e.isComposing || e.shiftKey || e.altKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
+  if (undoRevert()) { e.preventDefault(); e.stopImmediatePropagation(); }
 });
 
 el.del.addEventListener("click", async () => {

@@ -42,6 +42,7 @@
   "action.confirm_delete": "削除しますか？",
   "action.new": "+ 新規",
   "action.new_title": "このチャットに別のプロンプトを予約",
+  "action.revert_title": "保存した内容に戻す",
   "status.scheduled": "予約しました ✓",
   "status.updated": "更新しました ✓",
   "status.deleted": "削除しました",

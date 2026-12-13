@@ -60,15 +60,11 @@ impl Platform for MacPlatform {
     }
 
     fn active_window(&self) -> Option<WindowInfo> {
-        if ax_trusted(false) {
-            match ax_focused_codex_window() {
-                Ok(frame) => return frame.map(window_info),
-                // Accessibility can report "trusted" yet fail for this process
-                // (seen on the first launch after the app was re-signed). The
-                // window list needs no permission and answers the same question.
-                Err(AxUnanswered) => return cg_active_window(),
-            }
-        }
+        // Window following runs on a worker thread. Asking the system-wide AX
+        // element for AXFocusedApplication can synchronously query our own
+        // WebKit accessibility tree on that thread, tripping AppKit's main
+        // executor assertion on macOS 27. Use permission-free CoreGraphics
+        // window metadata here; keep targeted Codex AX queries for chat lookup.
         cg_active_window()
     }
 
@@ -341,14 +337,12 @@ impl GuiPlatform for MacPlatform {
 #[link(name = "HIServices", kind = "framework")]
 extern "C" {
 
-    fn AXUIElementCreateSystemWide() -> *mut std::ffi::c_void;
     fn AXUIElementCreateApplication(pid: i32) -> *mut std::ffi::c_void;
     fn AXUIElementCopyAttributeValue(
         element: *mut std::ffi::c_void,
         attribute: core_foundation_sys::string::CFStringRef,
         value: *mut core_foundation_sys::base::CFTypeRef,
     ) -> i32;
-    fn AXUIElementGetPid(element: *mut std::ffi::c_void, pid: *mut i32) -> i32;
     fn AXValueGetValue(
         value: *const std::ffi::c_void,
         the_type: u32,
@@ -642,40 +636,6 @@ struct AxUnanswered;
 
 fn window_info((title, x, y, width, height): AxFrame) -> WindowInfo {
     WindowInfo { x, y, width, height, logical: true, title: (!title.is_empty()).then_some(title) }
-}
-
-/// Codex's main window, but only when Codex is the front app (or right behind
-/// this app's own windows).
-fn ax_focused_codex_window() -> Result<Option<AxFrame>, AxUnanswered> {
-    use core_foundation::base::TCFType;
-    use core_foundation::string::CFString;
-    let system = unsafe { AXUIElementCreateSystemWide() };
-    if system.is_null() {
-        return Err(AxUnanswered);
-    }
-    // Create rule: released when `_system` drops.
-    let _system = owned(system);
-    let app_key = CFString::new("AXFocusedApplication");
-    let app_type = copy_ax(system, app_key.as_concrete_TypeRef()).ok_or(AxUnanswered)?;
-    let app = app_type.as_CFTypeRef() as *mut std::ffi::c_void;
-    let mut pid = 0i32;
-    if unsafe { AXUIElementGetPid(app, &mut pid) } != 0 || pid <= 0 {
-        return Err(AxUnanswered);
-    }
-    if pid as u32 == std::process::id() {
-        // This app is in front (its panel or popover): Codex counts as in front
-        // when its window is right behind, which only the window list can tell.
-        // The frame still comes from Accessibility: while Codex minimizes or
-        // restores, the window list shows the animation, not the window.
-        return match cg_active_window() {
-            Some(_) => ax_codex_app_window(),
-            None => Ok(None),
-        };
-    }
-    if pid as i64 != codex_pid() {
-        return Err(AxUnanswered);
-    }
-    ax_codex_app_window()
 }
 
 /// Codex's main window, asked of the Codex app element, so it answers even

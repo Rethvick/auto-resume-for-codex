@@ -60,12 +60,12 @@ impl Platform for MacPlatform {
     }
 
     fn active_window(&self) -> Option<WindowInfo> {
-        // Window following runs on a worker thread. Asking the system-wide AX
-        // element for AXFocusedApplication can synchronously query our own
-        // WebKit accessibility tree on that thread, tripping AppKit's main
-        // executor assertion on macOS 27. Use permission-free CoreGraphics
-        // window metadata here; keep targeted Codex AX queries for chat lookup.
-        cg_active_window()
+        // Never ask the system-wide AX element for the focused application
+        // from the background follower: it can synchronously enter our own
+        // WebKit accessibility tree and violate AppKit's main-thread isolation.
+        // Use CoreGraphics for foreground detection, then query only Codex for
+        // its precise geometry and minimized state when permission is available.
+        resolve_active_window(cg_active_window(), ax_trusted(false), ax_codex_app_window)
     }
 
     fn codex_window(&self) -> Option<WindowInfo> {
@@ -638,6 +638,24 @@ fn window_info((title, x, y, width, height): AxFrame) -> WindowInfo {
     WindowInfo { x, y, width, height, logical: true, title: (!title.is_empty()).then_some(title) }
 }
 
+/// CoreGraphics decides whether Codex is visible in front. AX is only queried
+/// for Codex itself, never for the system-wide focused application. Preserve
+/// the distinction between an unanswered AX query and a minimized window.
+fn resolve_active_window(
+    candidate: Option<WindowInfo>,
+    trusted: bool,
+    query: impl FnOnce() -> Result<Option<AxFrame>, AxUnanswered>,
+) -> Option<WindowInfo> {
+    let candidate = candidate?;
+    if trusted {
+        match query() {
+            Ok(frame) => return frame.map(window_info),
+            Err(AxUnanswered) => {}
+        }
+    }
+    Some(candidate)
+}
+
 /// Codex's main window, asked of the Codex app element, so it answers even
 /// while another app is frontmost: the focused window, else the main one, else
 /// the others front to back, passing over small extra windows such as About or
@@ -1207,5 +1225,43 @@ mod overlay_panel_tests {
         let class = super::overlay_panel_class().expect("class registered");
         assert_eq!(class.superclass().map(|c| c.name().to_str().unwrap()), Some("NSPanel"));
         assert!(class.responds_to(objc2::sel!(cancelOperation:)));
+    }
+}
+
+#[cfg(test)]
+mod active_window_tests {
+    use super::*;
+
+    fn candidate() -> WindowInfo {
+        window_info((String::new(), 10, 20, 800, 600))
+    }
+
+    #[test]
+    fn no_foreground_candidate_never_queries_accessibility() {
+        assert!(resolve_active_window(None, true, || panic!("unexpected AX query")).is_none());
+    }
+
+    #[test]
+    fn without_permission_uses_core_graphics_without_querying_ax() {
+        let w = resolve_active_window(Some(candidate()), false, || panic!("unexpected AX query")).unwrap();
+        assert_eq!((w.x, w.y, w.width, w.height), (10, 20, 800, 600));
+    }
+
+    #[test]
+    fn targeted_ax_geometry_takes_precedence() {
+        let w = resolve_active_window(Some(candidate()), true, || Ok(Some(("Codex".into(), 11, 22, 900, 700)))).unwrap();
+        assert_eq!((w.x, w.y, w.width, w.height), (11, 22, 900, 700));
+        assert_eq!(w.title.as_deref(), Some("Codex"));
+    }
+
+    #[test]
+    fn minimized_ax_window_does_not_fall_back_to_animation_geometry() {
+        assert!(resolve_active_window(Some(candidate()), true, || Ok(None)).is_none());
+    }
+
+    #[test]
+    fn failed_ax_query_falls_back_to_core_graphics() {
+        let w = resolve_active_window(Some(candidate()), true, || Err(AxUnanswered)).unwrap();
+        assert_eq!((w.x, w.y, w.width, w.height), (10, 20, 800, 600));
     }
 }

@@ -406,6 +406,7 @@ let prevText = "";            // the display text before the current edit
 let undoStack = [];           // { text, records } before each edit
 let redoStack = [];
 let composing = false;
+let reverted = null;          // what ↺ dropped, for ⌘Z: { key, draft, id } (loadForm clears it)
 let ime = null;               // { start, text } while an IME composes
 let pick = null;              // the open picker: { from, to, items, idx, replace }
 let loadedSaved = null;       // the saved text the form was loaded with (re-shown once skills arrive)
@@ -626,7 +627,7 @@ function onPromptInput(e) {
   prevText = now;
   renderPromptLayer(); // safe while an IME composes: only the textarea must be left alone
   if (composing) return;
-  if (now.length < before.length) rewrap();
+  if (!(type.startsWith("insert") && now.length > before.length)) rewrap(); // not for typing
   const m = el.message;
   if (history && m.selectionStart !== m.selectionEnd) {
     // The browser selects what it believes an undo put back; next to a pill's no-break
@@ -1885,6 +1886,7 @@ function focusPrompt() {
 
 function loadForm(s) {
   editing = s;
+  reverted = null;
   nsScreenNoProject = false;
   nsSeeded = Boolean(s);
   delArmed = false;
@@ -1961,8 +1963,13 @@ function saveDraft() {
     if (d && d.editingId === editingId) drafts.delete(key);
     return;
   }
-  drafts.set(key, {
-    editingId,
+  drafts.set(key, formDraft());
+}
+
+/** The form as it stands, in the shape of a draft. */
+function formDraft() {
+  return {
+    editingId: editing ? editing.id : null,
     newSession,
     ns: newSession ? buildNewSession() : null,
     display: el.message.value,
@@ -1972,7 +1979,7 @@ function saveDraft() {
     atAuto,
     wake: el.wake.checked,
     atts: atts.map((a) => ({ ...a })),
-  });
+  };
 }
 
 /** Bring back this chat's draft, if any, over the form just loaded for it. */
@@ -2871,24 +2878,27 @@ el.newBtn.addEventListener("click", () => {
 
 // Back to the queued schedule as saved: its unsent edits (and their draft) are dropped.
 // ⌘Z (Ctrl+Z) right after brings them back, as long as the form wasn't touched since.
-let reverted = null; // { key, draft, id, form }: what ↺ dropped
+// A chat's draft slot may hold its unsent new prompt meanwhile: that one is left alone.
 el.revert.addEventListener("click", () => {
   if (!editing) return;
   const key = draftKey();
-  saveDraft(); // the edits as a draft, for ⌘Z
-  const draft = key ? drafts.get(key) : null;
-  if (key && draft?.editingId === editing.id) drafts.delete(key);
   const id = editing.id;
+  const draft = formDraft();
+  if (key && drafts.get(key)?.editingId === id) drafts.delete(key);
   loadForm(schedules.find((s) => s.id === id) || editing);
-  reverted = draft && draft.editingId === id ? { key, draft, id, form: snapshot() } : null;
+  reverted = key ? { key, draft, id } : null;
   focusPrompt();
 });
 function undoRevert() {
   const r = reverted;
   reverted = null;
-  if (!r || !editing || editing.id !== r.id || snapshot() !== r.form || draftKey() !== r.key) return false;
+  // Only while the reverted form is untouched (its baseline can be taken again, e.g. when
+  // the projects load, without anyone changing it).
+  if (!r || !editing || editing.id !== r.id || snapshot() !== baseline || draftKey() !== r.key) return false;
+  const other = drafts.get(r.key);
   drafts.set(r.key, r.draft);
   restoreDraft(r.key);
+  if (other && other.editingId !== r.id) drafts.set(r.key, other); else drafts.delete(r.key);
   const m = el.message;
   m.focus();
   m.setSelectionRange(m.value.length, m.value.length);
